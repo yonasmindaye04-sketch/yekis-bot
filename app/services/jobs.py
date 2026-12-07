@@ -12,7 +12,7 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -33,6 +33,14 @@ class JobOutcome:
     value: Any = None
     error: str | None = None
     job_id: int | None = None
+
+
+# A row still marked running inside this grace period belongs to a live run.
+RUNNING_JOB_GRACE_MINUTES = 10
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def _jsonable(value: Any) -> Any:
@@ -74,6 +82,7 @@ def run_job(
     fn: Callable[[], Any],
     payload: dict | None = None,
     max_attempts: int | None = None,
+    record_failure: bool = False,
     base_seconds: int | None = None,
     max_seconds: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -85,6 +94,11 @@ def run_job(
     again. A failed key is retried with exponential backoff until
     ``max_attempts`` is exhausted, at which point a DeadLetterJob row is
     written in the same transaction as the terminal status.
+
+    With record_failure a raised error stays a recorded, retryable failure and
+    the run stops there: the caller has its own retry window (the next schedule
+    slot), so retrying with backoff inside this run would only spend that
+    window on the same attempt.
     """
 
     max_attempts = max_attempts or settings.celery_task_max_retries
@@ -104,7 +118,14 @@ def run_job(
                 job_id=job.id,
             )
         if job.status == "running":
-            raise JobAlreadyRunning(f"Job {idempotency_key} is already running")
+            if not record_failure:
+                raise JobAlreadyRunning(f"Job {idempotency_key} is already running")
+            # The caller owns the retry window: a row left running by a slot
+            # that died stays claimable by the next one.
+            if job.updated_at is not None and (
+                datetime.now(UTC) - _as_utc(job.updated_at)
+            ) < timedelta(minutes=RUNNING_JOB_GRACE_MINUTES):
+                raise JobAlreadyRunning(f"Job {idempotency_key} is already running")
     else:
         job = JobExecution(
             task_name=task_name,
@@ -127,6 +148,7 @@ def run_job(
         job.last_error = None
         db.commit()
 
+        value: Any = None
         try:
             value = fn()
         except Exception as exc:  # noqa: BLE001 - recorded as job state
@@ -137,6 +159,24 @@ def run_job(
             job.attempts = max(job.attempts, 0)
             job.last_error = _error_text(exc)
             job.updated_at = datetime.now(UTC)
+            if record_failure:
+                # Recorded, claimable by the caller's next window, and never
+                # finished or dead-lettered: the schedule owns the retry.
+                job.status = "failed"
+                job.finished_at = None
+                db.commit()
+                # Read the attempts back before they are reset: the loop below
+                # starts from the persisted count.
+                attempts = job.attempts
+                job.attempts = 0
+                db.commit()
+                return JobOutcome(
+                    status="failed",
+                    attempts=attempts,
+                    value=_jsonable(value),
+                    error=job.last_error,
+                    job_id=job.id,
+                )
             if job.attempts >= max_attempts:
                 job.status = "dead_lettered"
                 job.finished_at = datetime.now(UTC)

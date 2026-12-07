@@ -7,6 +7,7 @@ dumb transport that never decides whether content may be sent.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -146,3 +147,79 @@ class FakePublisher:
 
     async def close(self) -> None:
         return None
+
+# Caption limit of a Telegram photo message (Bot API). The text message limit
+# is larger, so the caption is trimmed rather than rejected by the API.
+PHOTO_CAPTION_LIMIT = 1000
+
+
+def _trim_caption(caption: str, limit: int) -> str:
+    if len(caption) <= limit:
+        return caption
+    return caption[: limit - 3].rstrip() + "..."
+
+
+def _bot_target(reference: str) -> str:
+    return reference if reference.startswith(("-", "@")) else f"@{reference}"
+
+
+class TelegramPoster:
+    """One-shot poster used by the scheduled quote, with or without a picture.
+
+    It reuses the same credential and transport precedence as TelethonPublisher
+    so there is one place that knows how to reach Telegram. It is async, and an
+    async context manager, because it is driven from an asyncio.run caller.
+    """
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings or default_settings
+        self._publisher: TelethonPublisher | None = None
+
+    async def __aenter__(self) -> TelegramPoster:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        if self._publisher is not None:
+            await self._publisher.close()
+
+    def post(
+        self, channel: str, *, caption: str, image: bytes | None
+    ) -> MessageRef:
+        if image is None:
+            return asyncio.run(self._send_text(channel, caption))
+        return asyncio.run(self._send_photo(channel, caption, image))
+
+    async def _send_text(self, channel: str, text: str) -> MessageRef:
+        self._publisher = self._publisher or TelethonPublisher(self._settings)
+        return await self._publisher.send_message(channel, text)
+
+    async def _send_photo(self, channel: str, caption: str, image: bytes) -> MessageRef:
+        caption = _trim_caption(caption, PHOTO_CAPTION_LIMIT)
+        reference = channel_reference(channel)
+        if not self._settings.telegram_bot_token:
+            raise PublisherError(
+                "photo delivery needs TELEGRAM_BOT_TOKEN; a Text-only message "
+                "is delivered instead by omitting the image"
+            )
+        import httpx
+
+        url = f"https://api.telegram.org/bot{self._settings.telegram_bot_token}/sendPhoto"
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as http_client:
+                response = await http_client.post(
+                    url,
+                    data={
+                        "chat_id": _bot_target(reference),
+                        "caption": caption,
+                    },
+                    files={"photo": ("morning-quote.png", image, "image/png")},
+                )
+                data = response.json()
+                if not data.get("ok"):
+                    description = data.get("description", "Unknown Telegram API error")
+                    raise PublisherError(f"telegram photo error: {description}")
+                return MessageRef(external_message_id=str(data["result"]["message_id"]))
+        except PublisherError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - normalized transport error
+            raise PublisherError(f"telegram send failed: {type(exc).__name__}: {exc}") from exc

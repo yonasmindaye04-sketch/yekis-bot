@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -129,6 +130,72 @@ def collect_job(
     )
 
 
+def morning_quote_job(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    settings_override=None,
+    quote_client=None,
+    poster=None,
+) -> JobOutcome:
+    """Deliver today's quote once, inside the local send window.
+
+    The idempotency key is the local date, so a deployment that fires the same
+    slot twice never posts the quote twice. The day is checked *before* the
+    quote is fetched: a slot that posts first and only then finds the day done
+    has already sent twice.
+    """
+    from app.models import JobExecution
+    from app.services.morning_quote import plan_morning_quote, send_morning_quote
+
+    effective = settings_override or settings
+    plan = plan_morning_quote(now=now or datetime.now(UTC), settings=effective)
+
+    # A run that sent nothing never writes a job row, so the day stays free for
+    # the slot that actually delivers.
+    if not plan.sends:
+        return JobOutcome(status="succeeded", attempts=0, value=plan.as_value())
+
+    delivered = db.scalar(
+        select(JobExecution).where(
+            JobExecution.idempotency_key == plan.local_key,
+            JobExecution.status == "succeeded",
+        )
+    )
+    if delivered is not None:
+        return JobOutcome(
+            status="succeeded",
+            attempts=delivered.attempts,
+            value=plan.as_value(("outcome", "already_delivered")),
+            job_id=delivered.id,
+        )
+
+    def work() -> dict:
+        intent = send_morning_quote(
+            plan,
+            settings=effective,
+            quote_client=quote_client,
+            poster=poster,
+        )
+        if intent.send_failed:
+            # The runner records the exception type; this is the retry signal.
+            reason = str(intent.value.get("error") or "morning quote send failed")
+            raise RuntimeError(re.sub(r"^\w+(?:Error|Exception):\s*", "", reason))
+        return intent.value
+
+    return run_job(
+        db,
+        task_name="yekis.morning_quote",
+        idempotency_key=plan.local_key,
+        fn=work,
+        payload={"local_date": plan.local_date},
+        # A failed delivery is recorded against the local date and retried by
+        # the next slot in the window, not with backoff inside this run.
+        record_failure=True,
+        max_attempts=1,
+    )
+
+
 @celery_app.task(bind=True, name="yekis.ingest_post")
 def ingest_task(self, payload: dict) -> dict:
     with SessionLocal() as db:
@@ -163,6 +230,18 @@ def collect_telegram_task(
             idempotency_key=key,
             max_attempts=settings.celery_task_max_retries,
         )
+    return {
+        "status": outcome.status,
+        "attempts": outcome.attempts,
+        "value": outcome.value,
+        "error": outcome.error,
+        "job_id": outcome.job_id,
+    }
+
+
+@celery_app.task(bind=True, name="yekis.morning_quote")
+def morning_quote_task(self) -> dict:
+    outcome = morning_quote_job(SessionLocal())
     return {
         "status": outcome.status,
         "attempts": outcome.attempts,

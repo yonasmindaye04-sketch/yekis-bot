@@ -158,6 +158,41 @@ class Settings(BaseSettings):
     admin_alert_chat_id: str = ""
     admin_alert_batch_size: int = 10
 
+    # Morning motivation quote. Disabled by default: enabling it publishes to
+    # a real channel, which is an explicit owner action. The quote itself comes
+    # from a free public API; the image is rendered locally, so a failing
+    # source degrades to a built-in quote and an image-less message instead of
+    # sending nothing at all.
+    morning_quote_enabled: bool = False
+    # Recipient channel. Falls back to AUTONOMY_TARGET_CHANNEL when empty.
+    # The channel must also appear in PUBLISHING_ALLOWED_CHANNELS.
+    morning_quote_channel: str = ""
+    # Wall clock time of the quote in the deployment timezone, "HH:MM".
+    morning_quote_hour: int = 7
+    morning_quote_minute: int = 0
+    # IANA zone the owner means by "every morning". The beat container runs in
+    # UTC, so this is what makes the delivery local rather than UTC.
+    morning_quote_timezone: str = "Africa/Addis_Ababa"
+    # Slots in minutes, each firing one delivery attempt. Several attempts
+    # widen the window so a single failed run does not cost the day's quote.
+    # The send time is still recomputed from MORNING_QUOTE_TIMEZONE inside the
+    # job, which is what makes a skipped or double-fired slot harmless.
+    morning_quote_slot_minutes: str = "0,3,6,9,12"
+    # Minutes the date in the target timezone may differ from UTC before the
+    # job reports a difference, so a wrong timezone is visible in review.
+    morning_quote_timezone_tolerance_minutes: int = 1440
+    # Rendering.
+    morning_quote_image_width: int = 1080
+    morning_quote_image_height: int = 1350
+    # Optional local TrueType fonts for the card. Empty means the bundled
+    # DejaVu fonts on Linux, then any of the usual system fonts.
+    morning_quote_font_path: str = ""
+    morning_quote_font_bold_path: str = ""
+    morning_quote_http_timeout_seconds: float = 12.0
+    # The external sign-off is optional. A stale entry is dropped and the
+    # attribution line is kept alone.
+    morning_quote_sign_off: str = ""
+
     # GitHub Actions Integration (optional on-demand trigger)
     github_token: str = ""
     github_repository: str = "yonasmindaye04-sketch/yekis-bot"
@@ -236,6 +271,34 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return result
+
+    @property
+    def morning_quote_slot_list(self) -> list[int]:
+        """Minute offsets inside the hour in which the job attempts a send.
+
+        Sorted, de-duplicated, and restricted to the 0-59 range so a malformed
+        value can never produce an empty schedule (which would silently stop
+        the quote) or an out-of-range offset.
+        """
+        slots: set[int] = set()
+        for value in self.morning_quote_slot_minutes.split(","):
+            value = value.strip()
+            if not value:
+                continue
+            try:
+                offset = int(value)
+            except ValueError:
+                continue
+            if 0 <= offset < 60:
+                slots.add(offset)
+        if not slots:
+            return [0, 3, 6, 9, 12]
+        return sorted(slots)
+
+    @property
+    def morning_quote_target_channel(self) -> str:
+        """Channel the morning quote is delivered to; empty means not set."""
+        return self.morning_quote_channel.strip() or self.autonomy_target_channel.strip()
 
     @property
     def autonomy_category_list(self) -> list[str]:

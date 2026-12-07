@@ -727,6 +727,83 @@ docker compose up --build -d api worker beat
 The classification columns are additive, so the previous code keeps working on
 the migrated schema. `alembic downgrade -1` removes them if they must go.
 
+## 9.2 Morning quote runbook
+
+A plain-text motivation quote is posted to the channel every morning, with a
+rendered image card. The quote comes from a free public API; the card is drawn
+locally, so nothing is billed and no key is required.
+
+### Enable it
+
+```bash
+MORNING_QUOTE_ENABLED=true
+MORNING_QUOTE_CHANNEL=@yekis_channel          # must be in PUBLISHING_ALLOWED_CHANNELS
+MORNING_QUOTE_TIMEZONE=Africa/Addis_Ababa     # the owner's wall clock
+MORNING_QUOTE_HOUR=7
+MORNING_QUOTE_MINUTE=0
+```
+
+Disabled by default: turning it on starts real publishing. The channel falls
+back to AUTONOMY_TARGET_CHANNEL, and a channel outside
+PUBLISHING_ALLOWED_CHANNELS is refused before anything is fetched.
+
+### Why it follows local time, not the container clock
+
+Beat runs in UTC. The entry is converted from MORNING_QUOTE_TIMEZONE when the
+schedule is built, using the smaller of the winter and summer offsets so the
+cron can only ever fire early. The job then recomputes the local morning from
+the same zone before sending, so:
+
+- a skipped, duplicated, or late beat slot cannot post the quote at the wrong
+  hour, or post it twice;
+- the local date is the idempotency key, so at most one delivery exists per
+  morning even across restarts, retries, and several slots.
+
+MORNING_QUOTE_SLOT_MINUTES fires several attempts inside the window
+(0,3,6,9,12 by default). The first success wins; later slots report
+already_delivered without contacting Telegram. A delivery that failed is
+recorded as a failed job row and stays claimable, so the next slot retries it
+rather than the morning being written off.
+
+### Check it without sending
+
+```bash
+python -m scripts.send_morning_quote --preview
+```
+
+Prints the local time, the computed window, the target channel, whether the
+allowlist accepts it, and the caption, and writes the card to
+var/morning-quote-preview.png. No network calls, nothing is posted.
+
+```bash
+python -m scripts.send_morning_quote            # deliver if inside the window
+python -m scripts.send_morning_quote --force    # ignore the window, still once per day
+```
+
+### Failure behavior
+
+| Failure | Result |
+|---|---|
+| Both quote APIs down | Built-in quote from FALLBACK_QUOTES; nothing to credit |
+| Pillow missing or the card fails | The text is still sent, without an image |
+| No TELEGRAM_BOT_TOKEN | The text is sent; the image needs the Bot API |
+| Telegram refuses the send | failed job row, retried by the next slot |
+| Invalid MORNING_QUOTE_TIMEZONE | Logged as an error; no beat entry registered |
+
+The card is drawn locally with Pillow, using a system serif face when one is
+available. MORNING_QUOTE_FONT_PATH and MORNING_QUOTE_FONT_BOLD_PATH pin a
+specific font for a deployment without one.
+
+### Disable it immediately
+
+```bash
+MORNING_QUOTE_ENABLED=false
+docker compose up -d worker beat
+```
+
+The beat entry is only registered when the flag is on, so this stops the quote
+without touching anything else. A quote already fetched is not sent.
+
 ---
 
 ## 10. Monitoring
