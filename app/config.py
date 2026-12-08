@@ -178,9 +178,11 @@ class Settings(BaseSettings):
     # The send time is still recomputed from MORNING_QUOTE_TIMEZONE inside the
     # job, which is what makes a skipped or double-fired slot harmless.
     morning_quote_slot_minutes: str = "0,3,6,9,12"
-    # Minutes the date in the target timezone may differ from UTC before the
-    # job reports a difference, so a wrong timezone is visible in review.
-    morning_quote_timezone_tolerance_minutes: int = 1440
+    # How late a run may still deliver that morning's quote. Schedulers are
+    # best effort: GitHub Actions has skipped or delayed runs by hours, and a
+    # morning that arrives at 07:40 is still the morning, while one that
+    # arrives at 21:00 is not. A run later than this posts nothing at all.
+    morning_quote_max_lateness_minutes: int = 180
     # Rendering.
     morning_quote_image_width: int = 1080
     morning_quote_image_height: int = 1350

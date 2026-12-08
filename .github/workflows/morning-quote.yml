@@ -1,0 +1,108 @@
+name: Yekis Morning Quote
+
+# The quote is scheduled by Celery beat, which only exists in the docker
+# compose deployment (a worker and a beat process that stay up). This project
+# deploys through GitHub Actions, and a scheduled workflow has no beat, so the
+# same job is invoked here instead of adding a container just for one message.
+#
+# Both paths are safe to run and safe to run together: the local date is the
+# idempotency key, it is checked before the quote is fetched, and a day that is
+# already delivered exits without sending.
+on:
+  schedule:
+    # The configured morning is 07:00 in Africa/Addis_Ababa (UTC+3, no DST),
+    # which is 04:00 UTC. A scheduled workflow is best effort and this repo has
+    # seen hour-scale delays, so there are several entries across the morning
+    # rather than one: whichever runs first posts, the rest find the day done.
+    # The last entry is 09:00 local, still inside
+    # MORNING_QUOTE_MAX_LATENESS_MINUTES, so a delayed morning still arrives.
+    #
+    # A different MORNING_QUOTE_TIMEZONE means editing these hours: the cron
+    # below is UTC and cannot read the setting.
+    - cron: '0,15,30,45 4 * * *'
+    - cron: '0,30 5 * * *'
+    - cron: '0 6 * * *'
+  # Manual run from the Actions tab. Leaving "force" off obeys the window, so a
+  # midday click reports that the morning is over instead of posting late.
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Deliver now even outside the local morning window'
+        type: boolean
+        default: false
+
+# One delivery at a time. A slow run must finish rather than be answered by a
+# second run that then finds the claim taken.
+concurrency:
+  group: morning-quote
+  cancel-in-progress: false
+
+jobs:
+  quote:
+    name: Send the morning quote
+    runs-on: ubuntu-latest
+    # Quoting, rendering and one photo upload. Anything near this limit is a
+    # hung request, not a slow render.
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      # The card is drawn with a real serif face. A runner image without any
+      # TrueType font falls back to Pillow's bitmap default, which is legible
+      # but not presentable, so the fonts are installed explicitly.
+      - name: Install Card Fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation > /dev/null
+
+      # Mirrors app startup, which migrates before it serves. The quote writes
+      # to job_executions, so a database that is a migration behind would fail
+      # here rather than in the collector.
+      - name: Run Database Migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m scripts.migrate
+
+      - name: Send Quote
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # Photo delivery uses the Bot API. Without a token the text is sent
+          # without the card rather than not at all.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          # The quote reuses the publication allowlist; an unlisted channel is
+          # never messaged, and this step fails loudly instead of skipping.
+          PUBLISHING_ALLOWED_CHANNELS: ${{ secrets.PUBLISHING_ALLOWED_CHANNELS || '@yekis_channel' }}
+          # Falls back to AUTONOMY_TARGET_CHANNEL when unset.
+          MORNING_QUOTE_CHANNEL: ${{ secrets.MORNING_QUOTE_CHANNEL || secrets.AUTONOMY_TARGET_CHANNEL }}
+          MORNING_QUOTE_TIMEZONE: ${{ secrets.MORNING_QUOTE_TIMEZONE || 'Africa/Addis_Ababa' }}
+          MORNING_QUOTE_HOUR: ${{ secrets.MORNING_QUOTE_HOUR || '7' }}
+          MORNING_QUOTE_MINUTE: ${{ secrets.MORNING_QUOTE_MINUTE || '0' }}
+          MORNING_QUOTE_MAX_LATENESS_MINUTES: ${{ secrets.MORNING_QUOTE_MAX_LATENESS_MINUTES || '180' }}
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            python -m scripts.send_morning_quote --force
+          else
+            python -m scripts.send_morning_quote
+          fi
+
+      # A green run that says nothing is how a stalled pipeline stays unnoticed.
+      - name: Run Summary
+        if: always()
+        run: |
+          echo "### Yekis morning quote" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "The outcome of the send is printed by the step above." >> "$GITHUB_STEP_SUMMARY"

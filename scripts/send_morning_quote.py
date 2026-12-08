@@ -12,7 +12,6 @@ could not deliver exits non-zero so a cron wakes someone up.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,7 +37,7 @@ def _preview() -> int:
         timezone=zone,
         hour=settings.morning_quote_hour,
         minute=settings.morning_quote_minute,
-        max_lateness_minutes=settings.morning_quote_timezone_tolerance_minutes,
+        max_lateness_minutes=settings.morning_quote_max_lateness_minutes,
     )
     quote = Quote(text=FREE_SAMPLE_QUOTE[0], author=FREE_SAMPLE_QUOTE[1], source="sample")
     target = Path("var") / "morning-quote-preview.png"
@@ -72,6 +71,28 @@ def _preview() -> int:
     return 0
 
 
+# Outcomes that legitimately send nothing. Being outside the local morning,
+# finding the day already delivered, and posting the quote are all normal.
+QUIET_OUTCOMES = frozenset(
+    {"sent", "already_delivered", "not_in_window", "missed_window"}
+)
+
+
+def exit_code(outcome) -> int:
+    """Map a job outcome to a process exit code.
+
+    A scheduled run exists to deliver the quote, so anything that can never
+    deliver has to fail the run: a channel outside the allowlist would
+    otherwise post nothing, day after day, while every run reported success.
+    A window that has passed is not a failure, because the next morning brings
+    its own run.
+    """
+    result = (outcome.value or {}).get("outcome")
+    if outcome.status == "succeeded" and result in QUIET_OUTCOMES:
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Send the morning motivation quote.")
     parser.add_argument(
@@ -92,8 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.force:
         # Keep the guard honest: forcing is an explicit operator decision, and
         # the run is only for one local date either way.
-        os.environ["MORNING_QUOTE_TIMEZONE_TOLERANCE_MINUTES"] = "1440"
-        settings.morning_quote_timezone_tolerance_minutes = 1440
+        settings.morning_quote_max_lateness_minutes = 24 * 60
 
     from app.db import SessionLocal
     from app.worker.tasks import morning_quote_job
@@ -116,9 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     if outcome.error:
         print(f"error: {outcome.error}")
 
-    if value.get("outcome") == "not_in_window":
-        return 0
-    return 0 if outcome.status == "succeeded" else 1
+    return exit_code(outcome)
 
 
 if __name__ == "__main__":

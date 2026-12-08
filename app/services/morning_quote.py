@@ -627,7 +627,7 @@ def plan_morning_quote(*, now: datetime, settings: Settings | None = None) -> De
         timezone=settings.morning_quote_timezone,
         hour=settings.morning_quote_hour,
         minute=settings.morning_quote_minute,
-        max_lateness_minutes=settings.morning_quote_timezone_tolerance_minutes,
+        max_lateness_minutes=settings.morning_quote_max_lateness_minutes,
     )
     logger.info(
         "morning quote tick at %s: %s (scheduled %s)",

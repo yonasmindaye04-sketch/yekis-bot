@@ -736,7 +736,7 @@ locally, so nothing is billed and no key is required.
 ### Enable it
 
 ```bash
-MORNING_QUOTE_ENABLED=true
+MORNING_QUOTE_ENABLED=true                    # beat only; see "Where it is scheduled"
 MORNING_QUOTE_CHANNEL=@yekis_channel          # must be in PUBLISHING_ALLOWED_CHANNELS
 MORNING_QUOTE_TIMEZONE=Africa/Addis_Ababa     # the owner's wall clock
 MORNING_QUOTE_HOUR=7
@@ -746,6 +746,27 @@ MORNING_QUOTE_MINUTE=0
 Disabled by default: turning it on starts real publishing. The channel falls
 back to AUTONOMY_TARGET_CHANNEL, and a channel outside
 PUBLISHING_ALLOWED_CHANNELS is refused before anything is fetched.
+
+### Where it is scheduled
+
+Two deployments are supported. Both are safe, and safe to run together,
+because the local date is the idempotency key and it is checked before the
+quote is fetched.
+
+- **Celery beat** (docker compose): MORNING_QUOTE_ENABLED=true registers the
+  entry, and MORNING_QUOTE_SLOT_MINUTES fires several attempts inside the
+  window.
+- **GitHub Actions** (.github/workflows/morning-quote.yml): a scheduled
+  workflow has no beat process, so cron calls
+  `python -m scripts.send_morning_quote` instead. Those entries are UTC and
+  run 04:00-06:00, which is 07:00-09:00 in Africa/Addis_Ababa. A different
+  MORNING_QUOTE_TIMEZONE means editing those hours: cron cannot read the
+  setting. Several entries exist because a scheduled workflow is best effort,
+  and this repo has seen hour-scale delays on the collector workflow.
+
+MORNING_QUOTE_MAX_LATENESS_MINUTES (180 by default) is how late a run may
+still deliver that morning. A run that lands outside it posts nothing, which
+is what keeps the quote in the morning instead of arriving at 21:00.
 
 ### Why it follows local time, not the container clock
 
@@ -780,6 +801,12 @@ python -m scripts.send_morning_quote            # deliver if inside the window
 python -m scripts.send_morning_quote --force    # ignore the window, still once per day
 ```
 
+Both exit non-zero when the run could not deliver for a reason that will not
+fix itself (a channel outside the allowlist, a refused send), and zero when
+there was simply nothing to do (outside the window, already delivered). A
+green scheduled run therefore means a delivered quote, not just a run that
+finished.
+
 ### Failure behavior
 
 | Failure | Result |
@@ -788,6 +815,7 @@ python -m scripts.send_morning_quote --force    # ignore the window, still once 
 | Pillow missing or the card fails | The text is still sent, without an image |
 | No TELEGRAM_BOT_TOKEN | The text is sent; the image needs the Bot API |
 | Telegram refuses the send | failed job row, retried by the next slot |
+| Channel outside PUBLISHING_ALLOWED_CHANNELS | Refused before fetching; the scheduled run exits non-zero |
 | Invalid MORNING_QUOTE_TIMEZONE | Logged as an error; no beat entry registered |
 
 The card is drawn locally with Pillow, using a system serif face when one is

@@ -30,6 +30,7 @@ from app.services.morning_quote import (
     render_quote_image,
 )
 from app.worker.tasks import morning_quote_job
+from scripts.send_morning_quote import exit_code
 
 ADDIS = "Africa/Addis_Ababa"
 
@@ -285,7 +286,7 @@ def test_job_is_silent_outside_the_window(db_session):
         db_session,
         now=datetime(2026, 8, 6, 20, 0, tzinfo=UTC),
         # A bounded window, like production: 15 minutes from 07:00 local.
-        settings_override=_settings(morning_quote_timezone_tolerance_minutes=15),
+        settings_override=_settings(morning_quote_max_lateness_minutes=15),
         quote_client=FakeQuoteClient(),
         poster=lambda: poster,
     )
@@ -301,7 +302,7 @@ def test_job_is_silent_before_the_window_and_writes_no_row(db_session):
     outcome = morning_quote_job(
         db_session,
         now=datetime(2026, 8, 6, 1, 0, tzinfo=UTC),  # 04:00 local, too early
-        settings_override=_settings(morning_quote_timezone_tolerance_minutes=15),
+        settings_override=_settings(morning_quote_max_lateness_minutes=15),
         quote_client=FakeQuoteClient(),
         poster=lambda: poster,
     )
@@ -330,7 +331,7 @@ def test_a_broken_quote_api_still_sends_the_builtin_quote(db_session):
 
 def test_a_failed_send_is_recorded_and_reopened_by_the_next_slot(db_session):
     """A morning that could not post is not written off as done."""
-    settings = _settings(morning_quote_timezone_tolerance_minutes=15)
+    settings = _settings(morning_quote_max_lateness_minutes=15)
     attempts: list[FakePoster] = []
 
     def failing_first():
@@ -387,7 +388,7 @@ def test_every_slot_of_the_morning_posts_exactly_once(db_session):
         outcome = morning_quote_job(
             db_session,
             now=datetime(2026, 8, 6, 4, minute, tzinfo=UTC),
-            settings_override=_settings(morning_quote_timezone_tolerance_minutes=15),
+            settings_override=_settings(morning_quote_max_lateness_minutes=15),
             quote_client=FakeQuoteClient(),
             poster=poster_factory,
         )
@@ -412,10 +413,62 @@ def test_a_channel_outside_the_allowlist_is_never_messaged(db_session):
         now=datetime(2026, 8, 6, 4, 2, tzinfo=UTC),
         settings_override=_settings(
             morning_quote_channel="@not_allowed",
-            morning_quote_timezone_tolerance_minutes=15,
+            morning_quote_max_lateness_minutes=15,
         ),
         quote_client=FakeQuoteClient(),
         poster=lambda: poster,
     )
     assert outcome.value["outcome"] == "channel_not_allowed"
     assert poster.sent == []
+
+
+def test_a_misconfigured_channel_fails_the_scheduled_run(db_session):
+    """A run that can never deliver must not report success to the scheduler."""
+    outcome = morning_quote_job(
+        db_session,
+        now=datetime(2026, 8, 6, 4, 2, tzinfo=UTC),
+        settings_override=_settings(
+            morning_quote_channel="@not_allowed",
+            morning_quote_max_lateness_minutes=15,
+        ),
+        quote_client=FakeQuoteClient(),
+        poster=lambda: FakePoster(),
+    )
+    assert outcome.status == "succeeded"
+    assert exit_code(outcome) == 1
+
+
+def test_a_morning_that_has_passed_is_not_a_failed_run(db_session):
+    """Nothing to do is not an error: the next morning brings its own run."""
+    outcome = morning_quote_job(
+        db_session,
+        now=datetime(2026, 8, 6, 9, 0, tzinfo=UTC),
+        settings_override=_settings(morning_quote_max_lateness_minutes=15),
+        quote_client=FakeQuoteClient(),
+        poster=lambda: FakePoster(),
+    )
+    assert outcome.value["outcome"] in {"missed_window", "not_in_window"}
+    assert exit_code(outcome) == 0
+
+
+def test_a_delivered_quote_is_a_successful_run(db_session):
+    poster = FakePoster()
+    first = morning_quote_job(
+        db_session,
+        now=datetime(2026, 8, 6, 4, 1, tzinfo=UTC),
+        settings_override=_settings(morning_quote_max_lateness_minutes=15),
+        quote_client=FakeQuoteClient(),
+        poster=lambda: poster,
+    )
+    second = morning_quote_job(
+        db_session,
+        now=datetime(2026, 8, 6, 4, 4, tzinfo=UTC),
+        settings_override=_settings(morning_quote_max_lateness_minutes=15),
+        quote_client=FakeQuoteClient(),
+        poster=lambda: poster,
+    )
+    assert first.value["outcome"] == "sent"
+    assert second.value["outcome"] == "already_delivered"
+    assert exit_code(first) == 0
+    assert exit_code(second) == 0
+    assert len(poster.sent) == 1
