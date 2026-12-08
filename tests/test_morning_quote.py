@@ -280,6 +280,36 @@ def test_job_delivers_once_inside_the_window(db_session):
     assert poster.sent[0]["image"].startswith(b"\x89PNG")
 
 
+def test_the_sender_drives_the_real_poster(monkeypatch):
+    """The sender wraps the poster in a plain `with`.
+
+    Every other test injects a fake, so only this one exercises the class the
+    deployment actually uses. It raised TypeError on every real delivery while
+    the fakes kept passing, because a fake speaks whatever protocol the test
+    needs and the real poster only spoke the async one.
+    """
+    from app.integrations.telegram.publisher import MessageRef, TelegramPoster
+    from app.services.morning_quote import plan_morning_quote, send_morning_quote
+
+    delivered: dict = {}
+
+    def fake_post(self, channel, *, caption, image):
+        delivered.update(channel=channel, caption=caption, image=image)
+        return MessageRef(external_message_id="42")
+
+    monkeypatch.setattr(TelegramPoster, "post", fake_post)
+    settings = _settings(morning_quote_channel="")
+    plan = plan_morning_quote(now=datetime(2026, 8, 6, 4, 2, tzinfo=UTC), settings=settings)
+    intent = send_morning_quote(
+        plan, settings=settings, quote_client=FakeQuoteClient(), poster=TelegramPoster
+    )
+
+    assert intent.value["outcome"] == "sent"
+    assert intent.value["external_message_id"] == "42"
+    assert delivered["channel"] == "@yekis_channel_quote_test"
+    assert delivered["image"].startswith(b"\x89PNG")
+
+
 def test_job_is_silent_outside_the_window(db_session):
     poster = FakePoster()
     outcome = morning_quote_job(

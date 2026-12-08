@@ -182,6 +182,18 @@ class TelegramPoster:
         if self._publisher is not None:
             await self._publisher.close()
 
+    # The sender is synchronous: it wraps the poster in a plain `with` and post()
+    # starts its own event loop. Implementing only the async protocol left that
+    # call raising TypeError on every real delivery, which no test caught because
+    # they inject a fake that speaks the synchronous one.
+    def __enter__(self) -> TelegramPoster:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._publisher is not None:
+            asyncio.run(self._publisher.close())
+            self._publisher = None
+
     def post(
         self, channel: str, *, caption: str, image: bytes | None
     ) -> MessageRef:
