@@ -16,11 +16,41 @@ from app.services.publishing import publish_due
 from app.worker.tasks import collect_job
 
 
+def _source_rows(sources: list[dict[str, object]]) -> list[str]:
+    """One summary row per source, so a run that collected nothing says why."""
+    if not sources:
+        return [
+            "| source | status | note |",
+            "| --- | --- | --- |",
+            "| none | - | no source is registered |",
+        ]
+    rows = [
+        "| source | status | fetched | ingested | duplicates | too old | note |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for source in sources:
+        note = source.get("error") or source.get("skipped_reason") or ""
+        rows.append(
+            "| {id} | {status} | {fetched} | {ingested} | {duplicates} | "
+            "{too_old} | {note} |".format(
+                id=source.get("source_id"),
+                status=source.get("status"),
+                fetched=source.get("fetched", 0),
+                ingested=source.get("ingested", 0),
+                duplicates=source.get("duplicates", 0),
+                too_old=source.get("too_old", 0),
+                note=str(note)[:80],
+            )
+        )
+    return rows
+
+
 def _write_step_summary(summary: dict[str, object]) -> None:
     """Write the run summary where GitHub Actions shows it.
 
     A green workflow run that says nothing is the reason a failing pipeline
-    went unnoticed for days. The summary states what the run actually did.
+    went unnoticed for days. The summary states what the run actually did,
+    including what each source did and why publishing was or was not allowed.
     """
     lines = [
         "## Yekis collector run",
@@ -38,6 +68,7 @@ def _write_step_summary(summary: dict[str, object]) -> None:
     ]
     blocked = str(summary.get("blocked") or "")
     lines.append(f"- publishing blocked: {blocked or 'no'}")
+    lines += ["", "### Sources", "", *_source_rows(summary.get("sources") or [])]
     text = "\n".join(lines) + "\n"
 
     print("Run summary:")
@@ -97,6 +128,32 @@ def main() -> int:
         print(f"Collection finished with status: {outcome.status}")
         if outcome.value:
             print(f"Outcome details: {outcome.value}")
+
+        # A missing Telegram configuration is not "nothing to collect": the
+        # job returns skipped, the run used to exit zero, and the pipeline
+        # stayed silently empty. It is a configuration error and it has to
+        # fail the run.
+        if outcome.status == "skipped" and (
+            (outcome.value or {}).get("reason") == "telegram_disabled_or_unconfigured"
+        ):
+            message = (
+                "Telegram is not configured (TELEGRAM_ENABLED, TELEGRAM_API_ID, "
+                "TELEGRAM_API_HASH); no source can be collected."
+            )
+            print(f"ERROR: {message}", file=sys.stderr)
+            _write_step_summary(
+                {
+                    "mode": "unknown",
+                    "channel": "",
+                    "collected": 0,
+                    "evaluated": 0,
+                    "decisions": "",
+                    "published": 0,
+                    "blocked": message,
+                    "sources": [],
+                }
+            )
+            return 1
 
         # 1.5 Auto-reject closed opportunities, and close the posts that are
         # too old to be actionable. Both belong to the scheduled job: the read
@@ -166,6 +223,7 @@ def main() -> int:
                 "decisions": {},
                 "published": 0,
                 "blocked": "",
+                "sources": (outcome.value or {}).get("sources") or [],
             }
             if config.enabled:
                 # Shadow mode records what the engine would approve. The

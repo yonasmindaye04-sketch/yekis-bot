@@ -143,6 +143,68 @@ def test_the_collector_walks_the_history_when_the_gap_is_recent(fake_telethon, t
     assert [message.message_id for message in fetched] == [10, 11, 12]
 
 
+def test_a_busy_channel_still_yields_the_posts_of_today(fake_telethon, tmp_path):
+    """The starvation that emptied the queue for days.
+
+    A live channel posts enough that its newest window spans a few days, not
+    a month. The old fast-forward only jumped when the message *below* that
+    window was already older than the age limit, which never happens on a
+    busy channel. The collector therefore walked forward from the checkpoint,
+    one window per run, through years of history: every message was past the
+    age limit, nothing was ingested, and the run still reported success.
+    """
+    now = datetime.now(UTC)
+    messages = _history(5000, 5001)
+    messages += [
+        FakeMessage(10_001 + index, f"Fresh job {index}", now - timedelta(hours=index))
+        for index in range(40)
+    ]
+    fake_telethon.messages = messages
+    client = TelethonClient(settings=_settings(tmp_path))
+
+    fetched = asyncio.run(
+        client.fetch_messages("@some_channel", min_id=42, limit=15, max_age_days=30)
+    )
+
+    assert len(fetched) == 15
+    # The newest posts, not the fifteen that happen to follow the checkpoint.
+    assert fetched[-1].message_id == 10_040
+    assert fetched[0].message_id == 10_026
+    assert all("Fresh job" in message.text for message in fetched)
+
+
+def test_nothing_is_returned_when_the_checkpoint_is_at_the_newest_post(
+    fake_telethon, tmp_path
+):
+    now = datetime.now(UTC)
+    fake_telethon.messages = [
+        FakeMessage(900, "Already collected", now),
+        FakeMessage(901, "Already collected too", now),
+    ]
+    client = TelethonClient(settings=_settings(tmp_path))
+
+    fetched = asyncio.run(
+        client.fetch_messages("@some_channel", min_id=901, limit=15, max_age_days=30)
+    )
+
+    assert fetched == []
+
+
+def test_posts_past_the_age_limit_are_not_fetched(fake_telethon, tmp_path):
+    now = datetime.now(UTC)
+    fake_telethon.messages = [
+        FakeMessage(10, "A post from last year", now - timedelta(days=400)),
+        FakeMessage(11, "A post from yesterday", now - timedelta(days=1)),
+    ]
+    client = TelethonClient(settings=_settings(tmp_path))
+
+    fetched = asyncio.run(
+        client.fetch_messages("@some_channel", min_id=0, limit=15, max_age_days=30)
+    )
+
+    assert [message.message_id for message in fetched] == [11]
+
+
 def test_without_an_age_limit_the_history_is_walked_as_before(fake_telethon, tmp_path):
     now = datetime.now(UTC)
     fake_telethon.messages = [

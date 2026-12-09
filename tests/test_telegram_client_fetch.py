@@ -46,12 +46,16 @@ class FakeTelethonClient:
         return FakeEntity()
 
     def iter_messages(self, entity, min_id=0, limit=100, reverse=False):
+        # Telethon yields the newest message first unless reverse is asked for,
+        # and only messages above min_id. The fake has to behave the same way,
+        # otherwise it silently blesses a reading order the real API never has.
         FakeTelethonClient.last_limit = limit
+        pool = [message for message in FakeTelethonClient.messages if message.id > min_id]
+        ordered = sorted(pool, key=lambda message: message.id, reverse=not reverse)
 
         async def generator():
-            for message in FakeTelethonClient.messages:
-                if message.id > min_id:
-                    yield message
+            for message in ordered[:limit]:
+                yield message
 
         return generator()
 
@@ -95,8 +99,10 @@ def test_empty_messages_do_not_consume_the_fetch_limit(fake_telethon, tmp_path):
     messages = asyncio.run(client.fetch_messages("@some_channel", min_id=0, limit=1))
 
     assert len(messages) == 1
-    assert messages[0].message_id == 3
-    assert messages[0].text.startswith("Looking for a Python developer")
+    # The newest post that carries text: the reading runs from the newest
+    # message backwards, so id 4 is reached before the media-only ones.
+    assert messages[0].message_id == 4
+    assert messages[0].text.startswith("Another real post")
     assert fake_telethon.last_limit and fake_telethon.last_limit > 1, (
         "the fetch window must be larger than the requested limit"
     )
@@ -112,7 +118,9 @@ def test_limit_is_respected_for_text_messages(fake_telethon, tmp_path):
 
     messages = asyncio.run(client.fetch_messages("@some_channel", min_id=0, limit=2))
 
-    assert [m.message_id for m in messages] == [10, 11]
+    # The two newest posts, returned oldest first so the checkpoint advances
+    # monotonically.
+    assert [m.message_id for m in messages] == [11, 12]
 
 
 def test_min_id_filters_already_collected_messages(fake_telethon, tmp_path):

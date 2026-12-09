@@ -86,60 +86,40 @@ class TelethonClient:
         # consumed entirely by empty posts and yield nothing.
         window = max(limit * 3, limit + 20)
 
-        # The channels carry years of history. Walking it one batch at a time
-        # would take hundreds of runs to reach the posts of today, and every
-        # message in between is too old to be worth anything. When the gap
-        # between the checkpoint and the newest messages is entirely older
-        # than the age limit, the collector jumps to the newest messages and
-        # continues from there.
-        fast_forward = False
-        if max_age_days and min_id > 0:
-            newest, iterated = await self._newest_messages(entity, limit=window)
-            newest_fresh = [message for message in newest if message.message_id > min_id]
-            if newest_fresh:
-                # The gap is the messages between the checkpoint and the
-                # oldest message of the newest window. One sample from the
-                # gap decides whether the gap is old, because the message
-                # ids of a channel increase with time.
-                oldest_in_window = min(message.message_id for message in newest)
-                if min_id < oldest_in_window:
-                    below = await self._message_below(
-                        entity, offset_id=oldest_in_window, offset=iterated
-                    )
-                    if (
-                        below is not None
-                        and below.message_id > min_id
-                        and below.posted_at is not None
-                        and below.posted_at < datetime.now(UTC)
-                        - timedelta(days=max_age_days)
-                    ):
-                        fast_forward = True
-                        ordered = sorted(newest_fresh, key=lambda message: message.message_id)
-                        skipped = oldest_in_window - min_id
-                        logger.info(
-                            "telegram fast-forward channel=%s checkpoint=%s newest=%s "
-                            "skipped %s old messages",
-                            reference,
-                            min_id,
-                            ordered[-1].message_id if ordered else None,
-                            skipped,
-                        )
-                        return ordered[-limit:]
-
-        # reverse=True keeps oldest-first so checkpoints move monotonically.
+        # Read from the newest message backwards, never from the checkpoint
+        # forwards.
+        #
+        # Walking forward from the checkpoint looked correct and starved the
+        # pipeline: a live channel carries a hundred thousand messages, the
+        # run only walked one window of them, and every message in that window
+        # was older than the age limit. The collector therefore ingested
+        # nothing on every run while reporting success, and the queue stayed
+        # empty. Reading the newest end means the run always sees the posts of
+        # today; the age limit decides where it stops.
+        cutoff = (
+            datetime.now(UTC) - timedelta(days=max_age_days) if max_age_days else None
+        )
         try:
-            async for message in client.iter_messages(
-                entity, min_id=min_id, limit=window, reverse=True
-            ):
+            async for message in client.iter_messages(entity, limit=window):
+                if int(message.id) <= min_id:
+                    # Everything from here down was collected already.
+                    break
                 text = (message.message or "").strip()
                 if not text:
                     continue
+                posted_at = message.date
+                if cutoff is not None and posted_at is not None:
+                    if posted_at.tzinfo is None:
+                        posted_at = posted_at.replace(tzinfo=UTC)
+                    if posted_at < cutoff:
+                        # Messages only get older from here down.
+                        break
                 collected.append(
                     ChannelMessage(
                         message_id=int(message.id),
                         text=text,
                         url=message_url(username, int(message.id)),
-                        posted_at=message.date,
+                        posted_at=posted_at,
                     )
                 )
                 if len(collected) >= limit:
@@ -152,62 +132,16 @@ class TelethonClient:
                     "account: python -m app.integrations.telegram.login --as user"
                 ) from exc
             raise
+        # Callers advance the checkpoint to the highest id and expect the
+        # messages oldest-first, so the order is restored here.
+        collected.reverse()
         logger.info(
-            "telegram fetch channel=%s min_id=%s fetched=%s fast_forward=%s",
+            "telegram fetch channel=%s min_id=%s fetched=%s",
             reference,
             min_id,
             len(collected),
-            fast_forward,
         )
         return collected
-
-    async def _newest_messages(self, entity, limit: int) -> tuple[list[ChannelMessage], int]:
-        """The newest messages of a channel, newest first.
-
-        Returns the messages and how many messages were read, so the caller
-        can ask for the message that sits right below the window.
-        """
-        messages: list[ChannelMessage] = []
-        iterated = 0
-        client = await self._ensure_client()
-        async for message in client.iter_messages(entity, limit=limit, reverse=False):
-            iterated += 1
-            text = (message.message or "").strip()
-            if not text:
-                continue
-            messages.append(
-                ChannelMessage(
-                    message_id=int(message.id),
-                    text=text,
-                    url=None,
-                    posted_at=message.date,
-                )
-            )
-        return messages, iterated
-
-    async def _message_below(
-        self, entity, *, offset_id: int = 0, offset: int = 0
-    ) -> ChannelMessage | None:
-        """The first message below the newest window, used to date the gap."""
-        client = await self._ensure_client()
-        # Telethon uses offset_id (messages older than offset_id) or add_offset
-        kwargs = {"limit": 1, "reverse": False}
-        if offset_id > 0:
-            kwargs["offset_id"] = offset_id
-        elif offset > 0:
-            kwargs["add_offset"] = offset
-
-        async for message in client.iter_messages(entity, **kwargs):
-            text = (message.message or "").strip()
-            if not text:
-                continue
-            return ChannelMessage(
-                message_id=int(message.id),
-                text=text,
-                url=None,
-                posted_at=message.date,
-            )
-        return None
 
     async def close(self) -> None:
         if self._client is not None:
