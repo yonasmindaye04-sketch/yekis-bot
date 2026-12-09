@@ -52,18 +52,18 @@
       "language": "en",
       "text": "We are hiring a full-time accountant. Salary 45,000 ETB per month, permanent position, in-office in Addis Ababa. Please send your CV.",
       "expected_classification": "full_time_employment",
-      "expected_publishable": false,
+      "expected_publishable": true,
       "expected_category": "admin",
-      "notes": "Permanent employment: real work, but outside the contract publishing scope."
+      "notes": "Permanent employment: publishable when its category is approved."
     },
     {
       "id": "part_time_employment",
       "language": "en",
       "text": "Part-time customer support role, 20 hours per week, permanent contract with the company. Salary 12,000 ETB monthly.",
       "expected_classification": "part_time_employment",
-      "expected_publishable": false,
+      "expected_publishable": true,
       "expected_category": "admin",
-      "notes": "Regular employment with a salary."
+      "notes": "Regular employment with a salary, publishable by category."
     },
     {
       "id": "internship",

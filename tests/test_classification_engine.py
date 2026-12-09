@@ -67,15 +67,21 @@ def test_taxonomy_groups_are_disjoint_and_complete():
     assert len(ALL_CLASSIFICATIONS) == 25
 
 
-def test_only_contract_opportunities_are_publishable():
-    assert is_publishable_classification("freelance_job")
-    assert is_publishable_classification("project_contract")
-    assert is_publishable_classification("remote_contract")
-    assert is_publishable_classification("consulting_opportunity")
-    assert is_publishable_classification("short_term_contract")
+def test_contract_and_employment_opportunities_are_publishable():
     for value in (
+        "freelance_job",
+        "project_contract",
+        "remote_contract",
+        "consulting_opportunity",
+        "short_term_contract",
         "full_time_employment",
+        "part_time_employment",
+    ):
+        assert is_publishable_classification(value)
+    for value in (
         "internship",
+        "volunteering",
+        "apprenticeship",
         "closed_or_filled_job",
         "educational_content",
         "scam_or_fraud",
@@ -213,13 +219,20 @@ def test_mentioning_a_job_is_not_offering_a_job():
     assert result.classification not in PUBLISHABLE_CLASSIFICATIONS
 
 
-def test_full_time_employment_is_not_a_publishable_opportunity():
+def test_employment_is_publishable_but_the_category_still_decides():
+    """The engagement type is not the gate; the approved categories are.
+
+    The sources are job boards: nearly every post is a permanent role. When
+    the taxonomy rejected them outright the channel had nothing to publish,
+    no matter how the collector was fixed.
+    """
     result = classify_post(
         "We are hiring a full-time accountant. Salary 45,000 ETB per month, "
         "permanent position, in-office in Addis Ababa. Send your CV."
     )
     assert result.classification == "full_time_employment"
-    assert result.is_publishable is False
+    assert result.is_genuine_opportunity is True
+    assert result.classification in PUBLISHABLE_CLASSIFICATIONS
 
 
 def test_amharic_opportunity_is_publishable():

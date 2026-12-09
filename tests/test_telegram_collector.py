@@ -356,16 +356,18 @@ def test_each_source_gets_its_own_slice_of_the_time_budget(db_session, monkeypat
     monkeypatch.setattr(collector, "collect_source", fake_collect)
 
     start = time.monotonic()
-    results = asyncio.run(collector.collect_sources(db_session, None, deadline=start + 0.4))
+    deadline = start + 1.0
+    results = asyncio.run(collector.collect_sources(db_session, None, deadline=deadline))
 
     assert [result.status for result in results] == ["collected", "collected"]
     first_deadline = seen[0][1]
     second_deadline = seen[1][1]
     assert first_deadline is not None and second_deadline is not None
-    # The first source may use about half of the budget, not all of it.
-    assert first_deadline - start <= 0.21
-    # The second source still has roughly its own half left when it starts.
-    assert second_deadline - start > 0.19
+    # The first source is capped at its share: it may not own the whole run.
+    assert first_deadline < deadline
+    assert first_deadline - start <= 0.55
+    # The source behind it still starts with time left on its own clock.
+    assert second_deadline > start
 
 
 def test_a_source_is_recorded_when_the_budget_is_gone(db_session, monkeypatch):

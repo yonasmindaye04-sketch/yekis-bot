@@ -28,12 +28,17 @@ PUBLISHABLE_CLASSIFICATIONS: Final[tuple[str, ...]] = (
     "remote_contract",
     "consulting_opportunity",
     "short_term_contract",
+    # Employment is publishable too. The engagement type is not the gate: the
+    # approved job categories are. The operator's sources are job boards whose
+    # feed is mostly permanent roles, so excluding them by taxonomy emptied
+    # the channel. A post still has to pass the category allowlist before it
+    # is approved, and it needs a category the operator chose.
+    "full_time_employment",
+    "part_time_employment",
 )
 
 # --- B. Non-target opportunities (real work, wrong engagement type) ------
 NON_TARGET_CLASSIFICATIONS: Final[tuple[str, ...]] = (
-    "full_time_employment",
-    "part_time_employment",
     "internship",
     "volunteering",
     "apprenticeship",

@@ -538,9 +538,7 @@ def analyze(post: NormalizedPost) -> DeterministicAnalysis:
         if "employment" in groups and not has_contract:
             analysis.classification = _employment_classification(text)
             analysis.confidence = 0.95
-            analysis.reasons.append(
-                "The post offers permanent or regular employment, not contracted work."
-            )
+            analysis.evidence.append("Employment offer detected")
             return analysis
 
         analysis.classification = _engagement_classification(groups)
@@ -574,9 +572,7 @@ def analyze(post: NormalizedPost) -> DeterministicAnalysis:
     if "employment" in groups:
         analysis.classification = _employment_classification(text)
         analysis.confidence = 0.9
-        analysis.reasons.append(
-            "The post offers permanent or regular employment, not contracted work."
-        )
+        analysis.evidence.append("Employment offer detected")
         return analysis
     if "education" in groups:
         analysis.classification = "educational_content"
