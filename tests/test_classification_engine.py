@@ -235,6 +235,44 @@ def test_employment_is_publishable_but_the_category_still_decides():
     assert result.classification in PUBLISHABLE_CLASSIFICATIONS
 
 
+def test_the_approved_categories_cover_what_the_sources_actually_produce():
+    """Every category the job boards emit must be publishable on request.
+
+    The allowlist is typed by a person in the dashboard but the extractor
+    emits the canonical vocabulary, so the two only agree through
+    canonical_category. Adding a category has to mean the feed is covered,
+    not that a synonym was mistyped.
+    """
+    from types import SimpleNamespace
+
+    from app.services.autonomy import AutonomyConfig, _category_allowed
+
+    approved = (
+        "software",
+        "design",
+        "marketing",
+        "media",
+        "writing",
+        "data",
+        "admin",
+        "education",
+        "other",
+    )
+    config = AutonomyConfig(approved_categories=approved)
+    for category in approved:
+        opportunity = SimpleNamespace(category=category, classification="full_time_employment")
+        assert _category_allowed(opportunity, config) is True, category
+
+    # What a person types still reaches the canonical value.
+    typed = SimpleNamespace(category="graphics", classification="freelance_job")
+    assert _category_allowed(typed, AutonomyConfig(approved_categories=("design",))) is True
+
+    # A post the extractor could not categorise cannot be matched by any
+    # list, so widening the allowlist must not look like it covers those.
+    unknown = SimpleNamespace(category=None, classification="full_time_employment")
+    assert _category_allowed(unknown, config) is False
+
+
 def test_amharic_opportunity_is_publishable():
     result = classify_post(
         "ፈሪላንስ ዲቪሎፕር ያስፈልጋለሁ። ለትራዲንግ ኩምፓኒያን የሚሆን መድረክ በ3 ቀናት ውስጥ "
