@@ -330,6 +330,67 @@ def test_the_collection_stops_at_the_time_budget(db_session, source):
     assert source.last_collected_message_id == 3
 
 
+def test_each_source_gets_its_own_slice_of_the_time_budget(db_session, monkeypatch):
+    """The first source must not starve the ones behind it.
+
+    One source spent the whole collection budget on its own model calls and
+    the other source was never reached on any run: its channel went stale for
+    days while every run reported success.
+    """
+    import time
+
+    from app.integrations.telegram import collector
+
+    first = Source(name="first", source_type="telegram", source_url="https://t.me/first")
+    second = Source(name="second", source_type="telegram", source_url="https://t.me/second")
+    db_session.add_all([first, second])
+    db_session.commit()
+
+    seen: list[tuple[int, float | None]] = []
+
+    async def fake_collect(db, source, client, **kwargs):
+        seen.append((source.id, kwargs.get("deadline")))
+        time.sleep(0.02)
+        return collector.CollectorResult(source.id, "collected")
+
+    monkeypatch.setattr(collector, "collect_source", fake_collect)
+
+    start = time.monotonic()
+    results = asyncio.run(collector.collect_sources(db_session, None, deadline=start + 0.4))
+
+    assert [result.status for result in results] == ["collected", "collected"]
+    first_deadline = seen[0][1]
+    second_deadline = seen[1][1]
+    assert first_deadline is not None and second_deadline is not None
+    # The first source may use about half of the budget, not all of it.
+    assert first_deadline - start <= 0.21
+    # The second source still has roughly its own half left when it starts.
+    assert second_deadline - start > 0.19
+
+
+def test_a_source_is_recorded_when_the_budget_is_gone(db_session, monkeypatch):
+    import time
+
+    from app.integrations.telegram import collector
+
+    source = Source(name="only", source_type="telegram", source_url="https://t.me/only")
+    db_session.add(source)
+    db_session.commit()
+
+    async def fake_collect(db, source_row, client, **kwargs):  # pragma: no cover
+        raise AssertionError("no source must be collected without time left")
+
+    monkeypatch.setattr(collector, "collect_source", fake_collect)
+
+    results = asyncio.run(
+        collector.collect_sources(db_session, None, deadline=time.monotonic() - 1)
+    )
+
+    assert len(results) == 1
+    assert results[0].status == "skipped"
+    assert results[0].skipped_reason == "time_budget_exhausted"
+
+
 def test_the_budget_is_shared_by_all_the_sources(db_session, source):
     """The budget covers the whole run, not every source on its own."""
     import time

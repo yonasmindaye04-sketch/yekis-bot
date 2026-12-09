@@ -194,10 +194,32 @@ async def collect_sources(
         statement = statement.where(Source.id.in_(source_ids))
     sources = list(db.scalars(statement).all())
     results: list[CollectorResult] = []
+    # Split the remaining wall clock between the sources that still have to
+    # run. One source must not consume the whole budget: the first source in
+    # the list used to spend all of it, the sources behind it were never
+    # collected on any run, and their channels quietly went stale while the
+    # job kept reporting success.
+    remaining = len(sources)
     for source in sources:
+        slice_deadline = deadline
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                results.append(
+                    CollectorResult(
+                        source.id, "skipped", skipped_reason="time_budget_exhausted"
+                    )
+                )
+                remaining -= 1
+                continue
+            if remaining:
+                slice_deadline = time.monotonic() + left / remaining
         results.append(
-            await collect_source(db, source, client, limit=limit, now=now, deadline=deadline)
+            await collect_source(
+                db, source, client, limit=limit, now=now, deadline=slice_deadline
+            )
         )
+        remaining -= 1
     return results
 
 
