@@ -82,6 +82,33 @@ def test_the_workflow_reports_the_effective_configuration():
     assert "python -m scripts.preflight" in _workflow()
 
 
+def test_the_collector_keeps_collecting_instead_of_waiting_for_the_scheduler():
+    """The scheduler was measured hours late, so the job keeps working.
+
+    One cron entry can only start a machine; the scraping frequency comes
+    from the cycles that machine runs back to back.
+    """
+    workflow = _workflow()
+    assert "python -m scripts.collect_loop" in workflow
+
+    match = re.search(r"COLLECTION_TIME_BUDGET_SECONDS:\s*\"(\d+)\"", workflow)
+    assert match is not None, "a cycle needs a collection budget"
+    assert int(match.group(1)) <= 600, "one cycle must be short enough to repeat"
+
+
+def test_a_second_collector_run_gives_way_to_the_one_already_running():
+    """Two loops at once would scrape the same channels twice."""
+    workflow = _workflow()
+    assert "needs: probe" in workflow
+    assert "status=in_progress" in workflow
+
+
+def test_the_collector_tells_the_admin_about_fresh_posts():
+    """The point of scraping often is that a fresh post reaches a human."""
+    workflow = _workflow()
+    assert "ADMIN_ALERT_CHAT_ID:" in workflow
+
+
 def test_vercel_ships_the_migrations_and_has_a_function_budget():
     config = json.loads(VERCEL.read_text(encoding="utf-8"))
     function = config["functions"]["api/index.py"]

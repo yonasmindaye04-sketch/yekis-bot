@@ -164,6 +164,13 @@ class Settings(BaseSettings):
     # unnoticed. It reuses ADMIN_ALERT_CHAT_ID and does not depend on
     # ADMIN_ALERTS_ENABLED.
     admin_console_url: str = "https://yekis-bot.vercel.app"
+    # The collector posts a short note about what it just stored. Without it
+    # a fresh post waits until the next queue reminder, up to twelve hours.
+    fresh_report_enabled: bool = True
+    # One report per cycle at most. A run that finds nothing sends nothing and
+    # leaves the cursor untouched, so nothing is lost by throttling.
+    fresh_report_min_interval_minutes: int = 5
+    fresh_report_limit: int = 12
     queue_digest_morning_hour: int = 7
     queue_digest_evening_hour: int = 19
     # How late a scheduled run may still deliver. Schedulers run behind.

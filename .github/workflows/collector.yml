@@ -1,30 +1,75 @@
 name: Yekis Telegram Collector
 
+# Why this workflow does not simply scrape once per cron entry.
+#
+# GitHub Actions schedules are best effort and were measured hours apart on
+# an hourly cron, because every entry has to start a fresh machine. A single
+# collection cycle then took fifteen minutes of that arrival, so a post could
+# wait most of a day before it was ever seen. The fix is not a denser cron:
+# it is to keep the machine and work through short cycles back to back, which
+# is what scripts/collect_loop.py does inside one job.
+#
+# The scheduled entries below are therefore not the scraping interval, they
+# are the fuel: each one (if no loop is already running) starts another few
+# hours of continuous collection. The probe job below is what makes that
+# safe, since a run that starts while a loop is alive only wastes a runner.
 on:
   schedule:
-    # GitHub Actions schedules are best effort: a cron entry can be delayed
-    # by hours or skipped entirely when the platform is busy. The measured
-    # gap between two runs of this workflow was eight hours on a '0 * * * *'
-    # schedule, which is why the scraper looked broken.
-    #
-    # Two entries, both deliberately off the hour to avoid the busiest
-    # minute: one every hour, and one every three hours as a safety net for
-    # the runs that are skipped. The workflow is safe to run twice: the
-    # collection is incremental and the publishing is idempotent.
+    # Off the hour, where the scheduler is least busy. Measured gaps of eight
+    # hours are why the scraper looked broken; the loop makes them cheap.
     - cron: '17 * * * *'
+    # A safety net for the hours the scheduler skips entirely.
     - cron: '43 */3 * * *'
-  workflow_dispatch: # Allows manual one-click trigger from the GitHub Actions tab anytime!
+  workflow_dispatch: # Manual trigger from the Actions tab, any time.
+    inputs:
+      minutes:
+        description: 'How long to keep collecting in this run'
+        default: '300'
+      cycles:
+        description: 'Collection cycles, 0 = until the time is up'
+        default: '0'
+      pause:
+        description: 'Seconds to wait between cycles'
+        default: '60'
 
 jobs:
+  # A loop that is alive makes a new run pointless, and the runner would
+  # still be charged for waking up. Ask the API before doing anything.
+  probe:
+    name: Check for a running collector
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      busy: ${{ steps.check.outputs.busy }}
+    steps:
+      - name: Look for another run in progress
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          busy=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$REPO/actions/workflows/collector.yml/runs?status=in_progress&per_page=50" \
+            | python3 -c "import json,sys; runs=json.load(sys.stdin).get('workflow_runs',[]); print('true' if any(str(r['id']) != '$RUN_ID' for r in runs) else 'false')")
+          echo "busy=$busy" >> "$GITHUB_OUTPUT"
+          echo "Another collector run is in progress: $busy"
+
   collect:
     name: Scrape & Extract Opportunities
+    needs: probe
+    if: needs.probe.outputs.busy != 'true'
     runs-on: ubuntu-latest
-    # The model endpoint needs 90-180 seconds per call and a run makes one
-    # call per new post plus one per classified opportunity. The collection
-    # phase has its own wall clock budget (COLLECTION_TIME_BUDGET_SECONDS),
-    # so this timeout only has to cover the worst case of a full budget plus
-    # the classification batch.
-    timeout-minutes: 60
+    permissions:
+      contents: read
+    # The loop stops itself before this, so the timeout only has to cover
+    # one cycle that started just inside the deadline (six is the platform
+    # maximum, and a job killed by it would look like a failure).
+    timeout-minutes: 350
 
     steps:
       - name: Checkout Code
@@ -113,6 +158,10 @@ jobs:
         run: |
           python -m scripts.preflight
 
+      # The cycles. Each one collects, publishes, classifies and reports what
+      # it stored to the admin chat. The budgets are per cycle, not per job:
+      # a cycle that runs out of time simply leaves the rest to the next one,
+      # which starts a minute later instead of an hour later.
       - name: Execute Telegram Collection
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -122,15 +171,18 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_SESSION_PATH: "var/telegram_user"
           TELEGRAM_FETCH_LIMIT: "15"
-          # Wall clock budget for the collection phase. What is not collected
-          # in this run is collected by the next one, and the publishing phase
-          # below is always reached.
-          COLLECTION_TIME_BUDGET_SECONDS: "900"
+          # Wall clock budget for the collection phase of one cycle. What is
+          # not collected now is collected by the next cycle, a minute later.
+          COLLECTION_TIME_BUDGET_SECONDS: "240"
           # Posts published in the channel more than this many days ago are
           # not collected. The channels carry years of history and an advert
           # from last year is not an opportunity anybody can act on.
           COLLECTION_MAX_POST_AGE_DAYS: "30"
+          # The fresh-post report is separate and always on: it is the point
+          # of running so often. The opportunistic batch alert stays off.
           ADMIN_ALERTS_ENABLED: "false"
+          ADMIN_ALERT_CHAT_ID: ${{ secrets.ADMIN_ALERT_CHAT_ID }}
+          MORNING_QUOTE_TIMEZONE: "Africa/Addis_Ababa"
           EXTRACTION_PROVIDER: ${{ secrets.EXTRACTION_PROVIDER || 'llm' }}
           # The application reads LLM_BASE_URL (field llm_base_url). The old
           # LLM_API_BASE name was never read, so every request fell back to
@@ -166,15 +218,20 @@ jobs:
           # closed automatically instead of waiting for a human.
           AUTONOMY_EVALUATION_RETRY_SECONDS: ${{ secrets.AUTONOMY_EVALUATION_RETRY_SECONDS }}
           AUTONOMY_STALE_AFTER_HOURS: ${{ secrets.AUTONOMY_STALE_AFTER_HOURS }}
-          AUTONOMY_EVALUATION_TIME_BUDGET_SECONDS: ${{ secrets.AUTONOMY_EVALUATION_TIME_BUDGET_SECONDS }}
+          # Per cycle, so a slow model delays the next post instead of the
+          # whole job: the backlog is worked off over several cycles.
+          AUTONOMY_EVALUATION_TIME_BUDGET_SECONDS: ${{ secrets.AUTONOMY_EVALUATION_TIME_BUDGET_SECONDS || '240' }}
           PUBLISHING_ENABLED: "true"
           # Must contain the channel the dashboard publishes to. The API side
           # and this job read the allowlist from their own environment, so
           # both have to list the same channel.
           PUBLISHING_ALLOWED_CHANNELS: ${{ secrets.PUBLISHING_ALLOWED_CHANNELS || '@yekis_channel' }}
         run: |
-          python -m scripts.run_collection
+          python -m scripts.collect_loop \
+            --minutes "${{ github.event.inputs.minutes || '300' }}" \
+            --cycles "${{ github.event.inputs.cycles || '0' }}" \
+            --pause "${{ github.event.inputs.pause || '60' }}"
 
-      # The run summary is written by the collection step itself
+      # The run summary is written by each cycle itself
       # (scripts/run_collection.py), which is the only place that knows what
       # each source actually did. A static line here only buried it.
