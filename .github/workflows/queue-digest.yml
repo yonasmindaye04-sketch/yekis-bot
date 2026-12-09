@@ -1,0 +1,85 @@
+name: Yekis Queue Reminder
+
+# The review queue only announced itself when it reached ten pending items,
+# and that alert had to be switched on separately. A queue of three, or of
+# none, said nothing at all: posts sat unreviewed for days and the channel
+# looked broken. This reminder reports the queue twice a day whatever its
+# size, with the same Approve and Reject buttons.
+#
+# Two deliveries, both keyed to the local date: a delayed or double-fired run
+# finds the slot already delivered and exits without sending.
+on:
+  schedule:
+    # 07:00 local is 04:00 UTC and 19:00 local is 16:00 UTC in
+    # Africa/Addis_Ababa (UTC+3, no DST). Schedulers run behind, so each
+    # window carries several entries; the runner decides whether the local
+    # clock is still inside the window.
+    #
+    # A different timezone means editing these hours: the cron below is UTC
+    # and cannot read the setting.
+    - cron: '0,15,30,45 4 * * *'
+    - cron: '0,15,30,45 16 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send the reminder now even outside the local windows'
+        type: boolean
+        default: false
+
+concurrency:
+  group: queue-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    name: Send the queue reminder
+    runs-on: ubuntu-latest
+    # One database read and one message. Anything near this limit is a hung
+    # request, not a slow query.
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      # The reminder records the delivered slot in job_executions, so the
+      # schema has to be current before it writes.
+      - name: Run Database Migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m scripts.migrate
+
+      - name: Send Queue Reminder
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_ALERT_CHAT_ID: ${{ secrets.ADMIN_ALERT_CHAT_ID }}
+          ADMIN_CONSOLE_URL: ${{ secrets.ADMIN_CONSOLE_URL || 'https://yekis-bot.vercel.app' }}
+          MORNING_QUOTE_TIMEZONE: ${{ secrets.MORNING_QUOTE_TIMEZONE || 'Africa/Addis_Ababa' }}
+          QUEUE_DIGEST_MORNING_HOUR: ${{ secrets.QUEUE_DIGEST_MORNING_HOUR || '7' }}
+          QUEUE_DIGEST_EVENING_HOUR: ${{ secrets.QUEUE_DIGEST_EVENING_HOUR || '19' }}
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            python -m scripts.send_queue_digest --force
+          else
+            python -m scripts.send_queue_digest
+          fi
+
+      - name: Run Summary
+        if: always()
+        run: |
+          echo "### Yekis queue reminder" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "The outcome of the send is printed by the step above." >> "$GITHUB_STEP_SUMMARY"

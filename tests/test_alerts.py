@@ -230,7 +230,16 @@ def test_telegram_api_endpoints(reviewer_client, client):
             "from": {"id": 111, "username": "test_admin"},
         },
     }
+    # An unsigned call is refused: the buttons must not be a public approval
+    # endpoint that anyone who finds the URL can drive.
     resp = client.post("/api/v1/telegram/webhook", json=webhook_payload)
+    assert resp.status_code == 403
+
+    from app.config import get_settings
+    from app.routers.telegram import webhook_secret
+
+    headers = {"X-Telegram-Bot-Api-Secret-Token": webhook_secret(get_settings())}
+    resp = client.post("/api/v1/telegram/webhook", json=webhook_payload, headers=headers)
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
 

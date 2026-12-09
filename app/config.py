@@ -158,6 +158,19 @@ class Settings(BaseSettings):
     admin_alert_chat_id: str = ""
     admin_alert_batch_size: int = 10
 
+    # Queue reminder. Unlike the opportunistic batch alert, which only speaks
+    # when ten items are waiting, the reminder reports the queue whatever its
+    # size: a queue of three, or of none, is exactly the state that goes
+    # unnoticed. It reuses ADMIN_ALERT_CHAT_ID and does not depend on
+    # ADMIN_ALERTS_ENABLED.
+    admin_console_url: str = "https://yekis-bot.vercel.app"
+    queue_digest_morning_hour: int = 7
+    queue_digest_evening_hour: int = 19
+    # How late a scheduled run may still deliver. Schedulers run behind.
+    queue_digest_max_lateness_minutes: int = 180
+    # How many queued posts get Approve and Reject buttons in one reminder.
+    queue_digest_max_buttons: int = 6
+
     # Morning motivation quote. Disabled by default: enabling it publishes to
     # a real channel, which is an explicit owner action. The quote itself comes
     # from a free public API; the image is rendered locally, so a failing
