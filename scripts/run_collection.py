@@ -234,29 +234,36 @@ def collect_once(db, *, report: bool = True, force_report: bool = False) -> dict
             blocked = publishing_blocked(db, config, datetime.now(UTC))
             summary["blocked"] = blocked or ""
             if will_publish and blocked:
-                print(f"Autonomy is enabled but publishing is blocked: {blocked}")
-            else:
                 print(
-                    f"Autonomy active (mode={config.mode}, "
-                    f"channel={config.channel}): evaluating pending opportunities..."
+                    f"Autonomy is enabled but publishing is blocked: {blocked}. "
+                    "Classification still runs, so the queue keeps moving."
                 )
-                budget = settings.autonomy_evaluation_time_budget_seconds
-                deadline = time.monotonic() + budget if budget > 0 else None
-                outcomes = evaluate_pending_opportunities(
-                    db,
-                    settings=settings,
-                    limit=settings.autonomy_evaluate_limit,
-                    deadline=deadline,
-                )
-                counts: dict[str, int] = {}
-                for item in outcomes:
-                    counts[item.decision] = counts.get(item.decision, 0) + 1
-                summary["evaluated"] = len(outcomes)
-                summary["decisions"] = counts
-                print(
-                    f"Evaluated {len(outcomes)} opportunities: "
-                    f"{[o.decision for o in outcomes]}"
-                )
+            print(
+                f"Autonomy active (mode={config.mode}, "
+                f"channel={config.channel}): evaluating pending opportunities..."
+            )
+            # Classifying is not publishing. A cycle used to skip the batch
+            # whenever the publication interval had not elapsed, so with a
+            # cycle every few seconds the queue was classified only in the
+            # minute after each publication and every new post simply piled
+            # up. The interval below still decides what is published.
+            budget = settings.autonomy_evaluation_time_budget_seconds
+            deadline = time.monotonic() + budget if budget > 0 else None
+            outcomes = evaluate_pending_opportunities(
+                db,
+                settings=settings,
+                limit=settings.autonomy_evaluate_limit,
+                deadline=deadline,
+            )
+            counts: dict[str, int] = {}
+            for item in outcomes:
+                counts[item.decision] = counts.get(item.decision, 0) + 1
+            summary["evaluated"] = len(outcomes)
+            summary["decisions"] = counts
+            print(
+                f"Evaluated {len(outcomes)} opportunities: "
+                f"{[o.decision for o in outcomes]}"
+            )
 
             if will_publish and not blocked:
 
