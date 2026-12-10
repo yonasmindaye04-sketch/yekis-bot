@@ -175,6 +175,19 @@ def ingest_post(
     if existing is not None:
         raise DuplicatePostError(f"Post {external_id} already ingested for source {source_id}")
 
+    if extracted is None:
+        # The model call can take minutes, and it used to run with a flushed
+        # row holding a transaction open. The database killed that connection
+        # (idle in transaction) and the post was lost. Close the transaction
+        # here (a rollback would silently drop work the caller had staged)
+        # and keep only the insertion transactional.
+        db.commit()
+        extracted, extraction_method = extract_with_provider(
+            original_text, provider=provider
+        )
+    else:
+        extraction_method = "rules"
+
     post = CollectedPost(
         source_id=source_id,
         external_id=external_id,
@@ -186,12 +199,6 @@ def ingest_post(
     db.add(post)
     try:
         db.flush()
-        if extracted is None:
-            extracted, extraction_method = extract_with_provider(
-                original_text, provider=provider
-            )
-        else:
-            extraction_method = "rules"
         opportunity = _build_opportunity(post, extracted, extraction_method)
         db.add(opportunity)
         db.flush()

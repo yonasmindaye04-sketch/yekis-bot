@@ -109,6 +109,14 @@ def test_the_collector_tells_the_admin_about_fresh_posts():
     assert "ADMIN_ALERT_CHAT_ID:" in workflow
 
 
+def test_a_finished_loop_queues_its_own_successor():
+    """The scheduler starts runs hours apart; the chain closes those gaps."""
+    workflow = _workflow()
+    assert "actions: write" in workflow
+    assert "/dispatches" in workflow
+    assert "CHAIN" in workflow
+
+
 def test_vercel_ships_the_migrations_and_has_a_function_budget():
     config = json.loads(VERCEL.read_text(encoding="utf-8"))
     function = config["functions"]["api/index.py"]

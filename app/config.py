@@ -167,9 +167,10 @@ class Settings(BaseSettings):
     # The collector posts a short note about what it just stored. Without it
     # a fresh post waits until the next queue reminder, up to twelve hours.
     fresh_report_enabled: bool = True
-    # One report per cycle at most. A run that finds nothing sends nothing and
-    # leaves the cursor untouched, so nothing is lost by throttling.
-    fresh_report_min_interval_minutes: int = 5
+    # As often as this at most. The channels can drop a dozen posts an hour,
+    # and a message per post would be noise; a run that finds nothing sends
+    # nothing and leaves the cursor untouched, so throttling loses no post.
+    fresh_report_min_interval_minutes: int = 30
     fresh_report_limit: int = 12
     queue_digest_morning_hour: int = 7
     queue_digest_evening_hour: int = 19

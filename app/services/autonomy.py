@@ -405,6 +405,12 @@ def evaluate_opportunity(
     now = now or datetime.now(UTC)
     text = opportunity.original_text or ""
 
+    # The model call below can take minutes with its retries. A cycle that
+    # held a transaction open across it was killed by the database (idle in
+    # transaction) and lost every decision it had made. Close the read
+    # transaction first; the decision below opens its own.
+    db.commit()
+
     result = classify_post(
         text, provider=provider, threshold=config.threshold, use_ai=use_ai
     )

@@ -45,6 +45,7 @@ def main() -> int:
     deadline = time.monotonic() + max(args.minutes, 0) * 60
     cycle = 0
     failures = 0
+    succeeded = 0
     try:
         while True:
             if args.cycles and cycle >= args.cycles:
@@ -62,10 +63,15 @@ def main() -> int:
                     db, report=args.report, force_report=args.force_report
                 )
             except Exception as exc:  # noqa: BLE001
-                failures += 1
                 result = {"status": "failed", "error": str(exc)}
             finally:
                 db.close()
+
+            status = result.get("status")
+            if status in ("succeeded", "completed", "skipped"):
+                succeeded += 1
+            else:
+                failures += 1
             elapsed = time.monotonic() - started
             remaining = max(0.0, deadline - time.monotonic())
             print(
@@ -79,8 +85,10 @@ def main() -> int:
     except KeyboardInterrupt:
         print("Stopped.")
 
-    print(f"Loop finished after {cycle} cycles, {failures} failed.")
-    return 0 if failures == 0 else 1
+    print(f"Loop finished after {cycle} cycles, {succeeded} done, {failures} failed.")
+    # One bad cycle is a hiccup the next cycle covers; a loop that mostly
+    # fails is a broken deployment and has to be visible.
+    return 1 if succeeded == 0 or failures > succeeded else 0
 
 
 if __name__ == "__main__":

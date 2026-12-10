@@ -171,7 +171,7 @@ def send_fresh_report(
     if not report.posts:
         return {"sent": False, "reason": "nothing_new"}
 
-    queue = _queue_view(db)
+    queue = _queue_view(db, now, settings)
     payload = {
         "chat_id": chat_id,
         "text": format_report(report, now=now, settings=settings),
@@ -201,8 +201,6 @@ def send_fresh_report(
             attempts=1,
             payload={"since": cursor.isoformat()},
             result={"posts": len(report.posts)},
-            # The cursor of the next report is this timestamp, so it has to be
-            # the moment the report described, not the moment the row landed.
             created_at=now,
             started_at=now,
             finished_at=now,
@@ -217,6 +215,6 @@ def send_fresh_report(
     }
 
 
-def _queue_view(db: Session):
+def _queue_view(db: Session, now: datetime, settings: Settings = default_settings):
     """The queue summary the shared keyboard builder expects."""
-    return build_summary(db, now=datetime.now(UTC), settings=default_settings)
+    return build_summary(db, now=now, settings=settings)
