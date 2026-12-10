@@ -49,16 +49,20 @@ def last_report_at(db: Session) -> datetime | None:
     )
 
 
-def _waiting_posts(db: Session) -> list[Opportunity]:
-    """The queue behind the report, newest first, however old it is."""
-    return list(
-        db.scalars(
-            select(Opportunity)
-            .where(Opportunity.review_status.in_(PENDING_STATUSES))
-            .where(Opportunity.quarantined.is_(False))
-            .order_by(Opportunity.id.desc())
-        ).all()
+def _waiting_count(db: Session) -> int:
+    """How many posts wait for a decision, however old they are.
+
+    Only the number is needed here, and the queue can hold thousands of rows
+    once the collector is keeping up: counting in the database keeps the
+    report cheap enough to run in every cycle.
+    """
+    total = db.scalar(
+        select(func.count())
+        .select_from(Opportunity)
+        .where(Opportunity.review_status.in_(PENDING_STATUSES))
+        .where(Opportunity.quarantined.is_(False))
     )
+    return int(total or 0)
 
 
 def build_report(
@@ -91,7 +95,7 @@ def build_report(
     return FreshReport(
         posts=posts,
         published_ids=published,
-        waiting=len(_waiting_posts(db)),
+        waiting=_waiting_count(db),
         since=cutoff,
     )
 
